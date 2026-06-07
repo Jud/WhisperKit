@@ -30,11 +30,28 @@ open class GreedyTokenSampler: TokenSampling {
     public var temperature: FloatType
     public var eotToken: Int
     public var decodingOptions: DecodingOptions
+    private var rng: SplitMix64?
 
     public init(temperature: FloatType, eotToken: Int, decodingOptions: DecodingOptions) {
         self.temperature = temperature
         self.eotToken = eotToken
         self.decodingOptions = decodingOptions
+        if let seed = decodingOptions.decodingSeed {
+            // Each fallback attempt has a distinct temperature, so folding its
+            // bits into the seed gives every attempt its own deterministic stream.
+            self.rng = SplitMix64(seed: seed &+ UInt64(Float(temperature).bitPattern))
+        }
+    }
+
+    /// Draw a uniform `Float` in `range` from the seeded RNG when a decoding seed
+    /// was set, else from the system RNG (the stock non-deterministic behavior).
+    private func nextRandom(in range: Range<Float>) -> Float {
+        guard var generator = rng else {
+            return Float.random(in: range)
+        }
+        let value = Float.random(in: range, using: &generator)
+        rng = generator
+        return value
     }
 
     #if canImport(CoreML.MLState)
@@ -58,7 +75,7 @@ open class GreedyTokenSampler: TokenSampling {
             // top-k multinomial sampling
             let (topKProbs, topKIndices) = softmaxScores.topK(decodingOptions.topK)
 
-            let rnd = topKProbs.sum() * Float.random(in: 0..<1)
+            let rnd = topKProbs.sum() * nextRandom(in: 0..<1)
             var accumTopKProbs = topKProbs.cumulativeSum(alongAxis: -1)
             accumTopKProbs += (accumTopKProbs .< rnd) * 100.0
             let topKIndex = accumTopKProbs.argsort()[..., 0]
@@ -166,7 +183,7 @@ open class GreedyTokenSampler: TokenSampling {
 
                 // multinomial sample from top-k
                 let sumOfbestIndicesResult = bestValuesResult.reduce(0, +)
-                let rnd = Float.random(in: 0..<sumOfbestIndicesResult)
+                let rnd = nextRandom(in: 0..<sumOfbestIndicesResult)
                 var accumulator = Float(0.0)
                 var chosenIndex = 0
                 for i in 0..<bestValuesResult.count {
@@ -286,5 +303,22 @@ open class BeamSearchTokenSampler: TokenSampling {
     public func finalize(tokens: [Int], logProbs: [Float]) -> SamplingResult {
         // TODO: Implement
         fatalError("Not implemented: \(#function)")
+    }
+}
+
+/// Deterministic, seedable RNG (SplitMix64) for reproducible fallback sampling.
+struct SplitMix64: RandomNumberGenerator {
+    private var state: UInt64
+
+    init(seed: UInt64) {
+        self.state = seed
+    }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }

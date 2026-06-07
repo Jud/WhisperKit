@@ -182,6 +182,9 @@ public struct DecodingOptions: Codable, Sendable {
     public var noSpeechThreshold: Float?
     public var concurrentWorkerCount: Int
     public var chunkingStrategy: ChunkingStrategy?
+    /// Seed for the temperature-fallback sampler's RNG. `nil` uses the system
+    /// (non-deterministic) RNG; a value makes fallback sampling reproducible.
+    public var decodingSeed: UInt64?
 
     public init(
         verbose: Bool = false,
